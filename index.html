@@ -429,7 +429,9 @@ Quy tắc:
 }
 const POSVI={noun:'danh từ',verb:'động từ',adjective:'tính từ',adverb:'phó từ',preposition:'giới từ',conjunction:'liên từ',pronoun:'đại từ',interjection:'thán từ',abbreviation:'viết tắt',article:'mạo từ',phrase:'cụm từ',prefix:'tiền tố',suffix:'hậu tố',exclamation:'thán từ',determiner:'từ hạn định',numeral:'số từ',particle:'tiểu từ'};
 const getJSON=async(u,ms=9000)=>{const c=new AbortController();const t=setTimeout(()=>c.abort(),ms);try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw new Error(r.status);return await r.json()}finally{clearTimeout(t)}};
-const gtxURL=(q,extra='')=>'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t'+extra+'&q='+encodeURIComponent(q);
+const gtxURL=(q,extra='')=>'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&hl=en&dt=t'+extra+'&q='+encodeURIComponent(q);
+const VIPOS={'danh từ':'noun','động từ':'verb','tính từ':'adjective','trạng từ':'adverb','phó từ':'adverb','giới từ':'preposition','liên từ':'conjunction','đại từ':'pronoun','thán từ':'interjection','từ viết tắt':'abbreviation','mạo từ':'article','cụm từ':'phrase','tiền tố':'prefix','hậu tố':'suffix'};
+const fixVi=s=>s.normalize('NFC').replace(/vửng/g,'vững').replace(/chổ/g,'chỗ').replace(/\s+/g,' ').trim();
 async function webLookup(word){
   const [g,d]=await Promise.allSettled([getJSON(gtxURL(word,'&dt=bd')),getJSON('https://api.dictionaryapi.dev/api/v2/entries/en/'+encodeURIComponent(word.toLowerCase()))]);
   const gd=g.status==='fulfilled'?g.value:null;
@@ -443,13 +445,13 @@ async function webLookup(word){
       syn.push(...(m.synonyms||[]))});
   });
   let main='';
-  if(gd&&Array.isArray(gd[0]))main=gd[0].map(x=>x&&x[0]||'').join('').trim();
+  if(gd&&Array.isArray(gd[0]))main=fixVi(gd[0].map(x=>x&&x[0]||'').join(''));
   const groups=[];
   if(gd&&Array.isArray(gd[1])){
     gd[1].forEach(e=>{
-      const pos=String(e[0]||'');
+      let pos=String(e[0]||'').toLowerCase();pos=VIPOS[pos]||pos;
       let ms=Array.isArray(e[2])&&e[2].length?e[2].map(x=>x&&x[0]):(e[1]||[]);
-      ms=[...new Set(ms.map(s=>String(s||'').trim()).filter(Boolean))].slice(0,15);
+      ms=[...new Set(ms.map(s=>fixVi(String(s||''))).filter(Boolean))].slice(0,15);
       if(ms.length)groups.push({pos,pos_vi:POSVI[pos]||pos,meanings:ms,def:en[pos]?.def||'',example:en[pos]?.ex||'',example_vi:''});
     });
   }
@@ -465,7 +467,7 @@ async function webLookup(word){
   if(!groups.length)return null;
   // dictionary entries the English dictionary has but the Vietnamese one lacks: keep the English definition so nothing is lost
   Object.keys(en).forEach(p=>{if(!groups.some(x=>x.pos===p)&&en[p].def)groups.push({pos:p,pos_vi:POSVI[p]||p,meanings:[],def:en[p].def,example:en[p].ex,example_vi:'',enOnly:true})});
-  await Promise.all(groups.slice(0,4).filter(x=>x.example).map(async x=>{try{const r=await getJSON(gtxURL(x.example),6000);x.example_vi=r[0].map(y=>y&&y[0]||'').join('')}catch(e){}}));
+  await Promise.all(groups.slice(0,4).filter(x=>x.example).map(async x=>{try{const r=await getJSON(gtxURL(x.example),6000);x.example_vi=fixVi(r[0].map(y=>y&&y[0]||'').join(''))}catch(e){}}));
   const word2=(dd&&dd[0]&&dd[0].word)||word;
   syn=[...new Set(syn)].slice(0,4);
   return {w:word2,ipa,note:syn.length?'Đồng nghĩa: '+syn.join(', '):'',groups,src:'web'};
@@ -473,7 +475,7 @@ async function webLookup(word){
 function showFound(){
   const f=found;let k=0;
   $('#res').innerHTML=`<div class="rw"><h3>${esc(f.w)}</h3><span class="muted">${esc(f.ipa)}</span>${canSpeak?'<button class="btn2" type="button" id="rSpk">🔊 Nghe</button>':''}</div>
-  ${f.groups.map((g,gi)=>`<div class="grp"><h4><span class="chip">${esc(g.pos_vi)}</span><span class="muted" style="font-weight:500">${esc(g.pos)}</span></h4>
+  ${f.groups.map((g,gi)=>`<div class="grp"><h4><span class="chip">${esc(g.pos_vi)}</span>${g.pos&&g.pos!==g.pos_vi?`<span class="muted" style="font-weight:500">${esc(g.pos)}</span>`:''}</h4>
   ${g.def?`<p class="note" style="margin:0 0 8px">${g.enOnly?'Chưa có nghĩa tiếng Việt cho từ loại này. ':''}Định nghĩa tiếng Anh: ${esc(g.def)}</p>`:''}
   <ul class="ml">${g.meanings.map((m,mi)=>`<li><label><input type="checkbox" checked data-g="${gi}" data-m="${mi}" id="mm${k++}"><span>${esc(m)}</span></label></li>`).join('')}</ul>
   ${g.example?`<p class="ex"><b>${esc(g.example)}</b><br>${esc(g.example_vi)}</p>`:''}</div>`).join('')}

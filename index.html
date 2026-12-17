@@ -340,7 +340,7 @@ async function boot(){
   let db=null,uid=null;
   try{db=await window.claude?.use?.('db')}catch(e){}
   try{const u=await window.claude?.use?.('user');uid=u?await u.id():null}catch(e){}
-  if(!db||!uid){mode='local';setSync('Đang lưu trên trình duyệt này (đăng nhập để lưu vào tài khoản)');return}
+  if(!db||!uid){mode='local';setSync(window.claude?'Đang lưu trên trình duyệt này (đăng nhập để lưu vào tài khoản)':'Đã lưu trong trình duyệt này · nhớ sao lưu ở mục Sổ từ');return}
   col=db.collection('data/users/'+uid);
   const local=readLocal();
   const t=setTimeout(()=>{if(!dbReady)setSync('Chưa kết nối được tài khoản, dữ liệu có thể chưa mới nhất')},10000);
@@ -390,10 +390,20 @@ async function lookup(word){
   const box=$('#res');
   const exist=Object.values(W).find(x=>x.w.toLowerCase()===word.toLowerCase());
   if(exist){box.innerHTML=`<p class="warn">“${esc(exist.w)}” đã có trong sổ: ${esc(summary(exist,3))}</p>`;return}
-  let sample=null;try{sample=await window.claude?.use?.('sample')}catch(e){}
-  if(!sample){manual(word,'Không tra tự động được ở chế độ xem này. Bạn có thể tự nhập nghĩa bên dưới.');return}
+  let sample=null;try{sample=window.claude?await window.claude.use('sample'):null}catch(e){}
   box.innerHTML='<div class="load"><div class="spin"></div>Đang tra nghĩa của “'+esc(word)+'”…</div>';
   $('#bLook').disabled=true;
+  if(!sample){
+    try{
+      const r=await webLookup(word);
+      if(!r){manual(word,'Không tìm thấy nghĩa cho “'+word+'”. Kiểm tra lại chính tả, hoặc tự nhập nghĩa bên dưới.');return}
+      const ex2=Object.values(W).find(x=>x.w.toLowerCase()===r.w.toLowerCase());
+      if(ex2){box.innerHTML=`<p class="warn">“${esc(ex2.w)}” đã có trong sổ: ${esc(summary(ex2,3))}</p>`;return}
+      found=r;showFound();
+    }catch(e){manual(word,'Không kết nối được dịch vụ từ điển (kiểm tra mạng rồi thử lại). Bạn có thể tự nhập nghĩa bên dưới.')}
+    finally{$('#bLook').disabled=false}
+    return;
+  }
   const prompt=`Bạn là một từ điển Anh–Việt chính xác, dành cho học sinh Việt Nam.
 Tra từ hoặc cụm từ tiếng Anh: "${word.replace(/"/g,'')}"
 Chỉ trả về JSON đúng mẫu sau, không thêm chữ nào khác:
@@ -417,10 +427,54 @@ Quy tắc:
     else manual(word,'Tra nghĩa bị lỗi, hãy thử lại. Hoặc tự nhập nghĩa bên dưới.');
   }finally{$('#bLook').disabled=false}
 }
+const POSVI={noun:'danh từ',verb:'động từ',adjective:'tính từ',adverb:'phó từ',preposition:'giới từ',conjunction:'liên từ',pronoun:'đại từ',interjection:'thán từ',abbreviation:'viết tắt',article:'mạo từ',phrase:'cụm từ',prefix:'tiền tố',suffix:'hậu tố',exclamation:'thán từ',determiner:'từ hạn định',numeral:'số từ',particle:'tiểu từ'};
+const getJSON=async(u,ms=9000)=>{const c=new AbortController();const t=setTimeout(()=>c.abort(),ms);try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw new Error(r.status);return await r.json()}finally{clearTimeout(t)}};
+const gtxURL=(q,extra='')=>'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t'+extra+'&q='+encodeURIComponent(q);
+async function webLookup(word){
+  const [g,d]=await Promise.allSettled([getJSON(gtxURL(word,'&dt=bd')),getJSON('https://api.dictionaryapi.dev/api/v2/entries/en/'+encodeURIComponent(word.toLowerCase()))]);
+  const gd=g.status==='fulfilled'?g.value:null;
+  const dd=d.status==='fulfilled'&&Array.isArray(d.value)?d.value:null;
+  // English data: IPA, examples, definitions per part of speech
+  const en={};let ipa='',syn=[];
+  (dd||[]).forEach(e=>{
+    if(!ipa)ipa=e.phonetic||(e.phonetics||[]).map(p=>p.text).find(Boolean)||'';
+    (e.meanings||[]).forEach(m=>{const p=m.partOfSpeech;const o=en[p]||(en[p]={def:'',ex:''});
+      (m.definitions||[]).forEach(x=>{if(!o.def)o.def=x.definition||'';if(!o.ex&&x.example)o.ex=x.example});
+      syn.push(...(m.synonyms||[]))});
+  });
+  let main='';
+  if(gd&&Array.isArray(gd[0]))main=gd[0].map(x=>x&&x[0]||'').join('').trim();
+  const groups=[];
+  if(gd&&Array.isArray(gd[1])){
+    gd[1].forEach(e=>{
+      const pos=String(e[0]||'');
+      let ms=Array.isArray(e[2])&&e[2].length?e[2].map(x=>x&&x[0]):(e[1]||[]);
+      ms=[...new Set(ms.map(s=>String(s||'').trim()).filter(Boolean))].slice(0,15);
+      if(ms.length)groups.push({pos,pos_vi:POSVI[pos]||pos,meanings:ms,def:en[pos]?.def||'',example:en[pos]?.ex||'',example_vi:''});
+    });
+  }
+  if(!main&&!groups.length){
+    try{const m=await getJSON('https://api.mymemory.translated.net/get?langpair=en|vi&q='+encodeURIComponent(word));
+      const t=m?.responseData?.translatedText||'';if(m?.responseStatus==200&&t&&!/MYMEMORY/i.test(t))main=t}catch(e){}
+  }
+  const ml=main.toLowerCase();
+  if(main&&ml!==word.toLowerCase()&&!groups.some(x=>x.meanings.some(m=>m.toLowerCase()===ml))){
+    if(groups.length)groups[0].meanings.unshift(main);
+    else{const p=Object.keys(en)[0]||'other';groups.push({pos:p,pos_vi:POSVI[p]||'nghĩa chính',meanings:[main],def:en[p]?.def||'',example:en[p]?.ex||'',example_vi:''})}
+  }
+  if(!groups.length)return null;
+  // dictionary entries the English dictionary has but the Vietnamese one lacks: keep the English definition so nothing is lost
+  Object.keys(en).forEach(p=>{if(!groups.some(x=>x.pos===p)&&en[p].def)groups.push({pos:p,pos_vi:POSVI[p]||p,meanings:[],def:en[p].def,example:en[p].ex,example_vi:'',enOnly:true})});
+  await Promise.all(groups.slice(0,4).filter(x=>x.example).map(async x=>{try{const r=await getJSON(gtxURL(x.example),6000);x.example_vi=r[0].map(y=>y&&y[0]||'').join('')}catch(e){}}));
+  const word2=(dd&&dd[0]&&dd[0].word)||word;
+  syn=[...new Set(syn)].slice(0,4);
+  return {w:word2,ipa,note:syn.length?'Đồng nghĩa: '+syn.join(', '):'',groups,src:'web'};
+}
 function showFound(){
   const f=found;let k=0;
   $('#res').innerHTML=`<div class="rw"><h3>${esc(f.w)}</h3><span class="muted">${esc(f.ipa)}</span>${canSpeak?'<button class="btn2" type="button" id="rSpk">🔊 Nghe</button>':''}</div>
   ${f.groups.map((g,gi)=>`<div class="grp"><h4><span class="chip">${esc(g.pos_vi)}</span><span class="muted" style="font-weight:500">${esc(g.pos)}</span></h4>
+  ${g.def?`<p class="note" style="margin:0 0 8px">${g.enOnly?'Chưa có nghĩa tiếng Việt cho từ loại này. ':''}Định nghĩa tiếng Anh: ${esc(g.def)}</p>`:''}
   <ul class="ml">${g.meanings.map((m,mi)=>`<li><label><input type="checkbox" checked data-g="${gi}" data-m="${mi}" id="mm${k++}"><span>${esc(m)}</span></label></li>`).join('')}</ul>
   ${g.example?`<p class="ex"><b>${esc(g.example)}</b><br>${esc(g.example_vi)}</p>`:''}</div>`).join('')}
   ${f.note?`<p class="ex" style="margin-top:16px">${esc(f.note)}</p>`:''}
@@ -428,7 +482,7 @@ function showFound(){
   <label for="xNote">Ghi chú / mẹo nhớ</label><input id="xNote" maxlength="200"></div>
   <div class="acts"><button class="btn" id="rSave" type="button">Lưu vào sổ</button><button class="btn2" id="rCancel" type="button">Bỏ qua</button>
   <a class="note" href="https://dictionary.cambridge.org/dictionary/english-vietnamese/${encodeURIComponent(f.w.toLowerCase())}" target="_blank" rel="noopener">Đối chiếu trên từ điển Cambridge ↗</a></div>
-  <p class="note">Nghĩa do Claude tra; với từ hiếm hoặc chuyên ngành, nên đối chiếu thêm từ điển.</p>`;
+  <p class="note">${f.src==='web'?'Nghĩa lấy từ Google Dịch, phiên âm và ví dụ từ Free Dictionary API. Dữ liệu tự động có thể có nghĩa lạ hoặc lỗi chính tả: bỏ tick những nghĩa không đúng trước khi lưu.':'Nghĩa do Claude tra; với từ hiếm hoặc chuyên ngành, nên đối chiếu thêm từ điển.'}</p>`;
   if(canSpeak)$('#rSpk').onclick=()=>speak(f.w);
   $('#rCancel').onclick=()=>{found=null;$('#res').innerHTML='';$('#q').focus()};
   $('#rSave').onclick=saveFound;

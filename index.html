@@ -107,7 +107,17 @@ main{padding-block:clamp(24px,4vw,48px) 80px}
 <style>
 .addgrid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:22px;align-items:start}
 .search{display:flex;gap:10px}
-.search input{flex:1;font-size:1.25rem;padding:12px 18px;border-radius:14px;border:2px solid var(--line);background:var(--bg);min-height:56px}
+.qwrap{position:relative;flex:1}
+#sugg{position:absolute;z-index:20;left:0;right:0;top:calc(100% + 6px);list-style:none;margin:0;padding:6px;background:var(--card);border:1.5px solid var(--line);border-radius:16px;box-shadow:0 14px 34px rgba(0,0,0,.16);max-height:min(60vh,420px);overflow:auto}
+#sugg li{padding:9px 12px;border-radius:10px;cursor:pointer;display:flex;flex-direction:column;gap:1px}
+#sugg li[aria-selected=true],#sugg li:hover{background:var(--peach2)}
+#sugg li b{font-size:1.05rem}
+#sugg li small{color:var(--mut);font-size:.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sugg li.hd{cursor:default;background:none;font-size:.8rem;font-weight:700;color:var(--acc);padding:8px 12px 2px}
+#sugg li .fix{color:var(--ok);font-weight:600}
+.didyou{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.didyou button{min-height:40px;background:var(--okbg);color:var(--ok);font-weight:700}
+.search input{width:100%;font-size:1.25rem;padding:12px 18px;border-radius:14px;border:2px solid var(--line);background:var(--bg);min-height:56px}
 .search input:focus{border-color:var(--band2);outline:none}
 .search button{min-height:56px;font-size:1.05rem}
 #res{margin-top:22px}
@@ -141,7 +151,10 @@ main{padding-block:clamp(24px,4vw,48px) 80px}
   <div class="addgrid">
     <div class="panel">
       <form class="search" id="fLook" autocomplete="off">
-        <input id="q" placeholder="Ví dụ: run, take off, resilient…" aria-label="Từ tiếng Anh cần tra" maxlength="60" autocapitalize="off" spellcheck="false">
+        <div class="qwrap">
+          <input id="q" placeholder="Ví dụ: run, take off, resilient…" aria-label="Từ tiếng Anh cần tra" maxlength="60" autocapitalize="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sugg">
+          <ul id="sugg" role="listbox" aria-label="Gợi ý từ" hidden></ul>
+        </div>
         <button class="btn" id="bLook" type="submit">Tra nghĩa</button>
       </form>
       <div id="res"></div>
@@ -491,12 +504,13 @@ function showFound(){
 }
 function manual(word,msg){
   found={w:word,ipa:'',note:'',groups:[],manual:true};
-  $('#res').innerHTML=`<p class="warn">${esc(msg)}</p><div class="rw" style="margin-top:14px"><h3>${esc(word)}</h3></div>
+  $('#res').innerHTML=`<p class="warn">${esc(msg)}</p><div class="didyou" id="didyou"></div><div class="rw" style="margin-top:14px"><h3>${esc(word)}</h3></div>
   <div class="extra"><label for="xPos">Từ loại</label><select id="xPos">${[['noun','danh từ'],['verb','động từ'],['adjective','tính từ'],['adverb','phó từ'],['phrase','cụm từ'],['other','khác']].map(([a,b])=>`<option value="${a}|${b}">${b}</option>`).join('')}</select>
   <label for="xMean">Nghĩa tiếng Việt (mỗi dòng một nghĩa)</label><textarea id="xMean"></textarea>
   <label for="xNote">Ghi chú / mẹo nhớ</label><input id="xNote" maxlength="200"></div>
   <div class="acts"><button class="btn" id="rSave" type="button">Lưu vào sổ</button><button class="btn2" id="rRetry" type="button">Thử tra lại</button></div>`;
   $('#rSave').onclick=saveFound;$('#rRetry').onclick=()=>lookup(word);
+  if(word.length>=3)didYouMean(word);
 }
 function saveFound(){
   if(!found)return;
@@ -514,7 +528,81 @@ function saveFound(){
   found=null;$('#q').value='';$('#q').focus();
 }
 function toastRes(t){let p=$('#resMsg');if(!p){p=document.createElement('p');p.id='resMsg';p.className='warn';$('#res').appendChild(p)}p.textContent=t}
-$('#fLook').addEventListener('submit',e=>{e.preventDefault();const v=$('#q').value.trim().replace(/\s+/g,' ');if(v)lookup(v)});
+$('#fLook').addEventListener('submit',e=>{e.preventDefault();const v=$('#q').value.trim().replace(/\s+/g,' ');closeSugg();if(v)lookup(v)});
+
+/* ---------- spelling suggestions (Datamuse) ---------- */
+const DM='https://api.datamuse.com/';
+const BADSP=/misspelling of|obsolete spelling|pronunciation spelling|nonstandard spelling|eye dialect|archaic spelling|alternative spelling|informal spelling/i;
+const DPOS={n:'danh từ',v:'động từ',adj:'tính từ',adv:'phó từ',u:'',prop:'tên riêng'};
+function lev(a,b){const m=a.length,n=b.length;let p=[...Array(n+1).keys()];for(let i=1;i<=m;i++){const c=[i];for(let j=1;j<=n;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=c}return p[n]}
+async function suggest(q,signal,fuzzyOnly){
+  q=q.trim().toLowerCase().replace(/\s+/g,' ');if(q.length<2)return [];
+  const phrase=q.includes(' ');
+  const enc=encodeURIComponent;
+  const reqs=[];
+  if(!fuzzyOnly)reqs.push(['pre',phrase?DM+'sug?max=10&s='+enc(q):DM+'words?md=fd&max=14&sp='+enc(q+'*')]);
+  if(!phrase&&q.length>=3)reqs.push(['fz',DM+'words?md=fd&max=14&sp='+enc(q)]);
+  const res=await Promise.all(reqs.map(([k,u])=>fetch(u,{signal}).then(r=>r.ok?r.json():[]).then(d=>[k,d]).catch(e=>{if(e.name==='AbortError')throw e;return [k,[]]})));
+  const out=new Map();
+  const put=o=>{const k=o.w.toLowerCase();const c=out.get(k);if(!c||o.rank<c.rank)out.set(k,o)};
+  for(const [k,arr] of res)for(const x of (Array.isArray(arr)?arr:[])){
+    const w=String(x.word||'');if(!w||!/^[a-z][a-z' .-]*$/i.test(w))continue;
+    const f=+((x.tags||[]).find(t=>t.startsWith('f:'))||'f:0').slice(2);
+    const d0=(x.defs||[])[0]||'';const [pos,def]=d0.includes('\t')?d0.split('\t'):['',d0];
+    if(BADSP.test(def)){const m=def.match(/spelling of ([a-z][a-z' -]*?)\s*[.\[(]/i);const d=lev(q,w.toLowerCase());
+      if(m&&(d===0||(/misspelling of/i.test(def)&&d<=2)))put({w:m[1],kind:'fix',rank:0,f:99,d,pos,def:''});continue}
+    if(k==='pre'&&phrase){put({w,kind:'pre',rank:2,f:x.score||0,pos:'',def:''});continue}
+    if(!x.defs)continue;
+    const vi=DPOS[pos]??'';
+    if(w.toLowerCase()===q)put({w,kind:'exact',rank:1,f,pos:vi,def});
+    else if(k==='pre'&&f>=0.05)put({w,kind:'pre',rank:2,f,pos:vi,def});
+    else if(k==='fz'&&f>=0.2)put({w,kind:'fz',rank:3,f,pos:vi,def,d:lev(q,w.toLowerCase())});
+  }
+  const all=[...out.values()];
+  const by=r=>all.filter(o=>o.kind===r);
+  const pre=by('pre').sort((a,b)=>b.f-a.f).slice(0,5);
+  const fz=by('fz').sort((a,b)=>a.d-b.d||b.f-a.f).slice(0,4);
+  return [...by('exact'),...by('fix').sort((a,b)=>a.d-b.d),...pre,...fz].slice(0,8);
+}
+let sugAC=null,sugT=0,sugList=[],sugIdx=-1;
+const qIn=$('#q'),sugEl=$('#sugg');
+function closeSugg(){sugEl.hidden=true;qIn.setAttribute('aria-expanded','false');sugIdx=-1;if(sugAC)sugAC.abort()}
+function drawSugg(){
+  if(!sugList.length){closeSugg();return}
+  let html='',hd=false;
+  sugList.forEach((o,i)=>{
+    if((o.kind==='fix'||o.kind==='fz')&&!hd){hd=true;html+='<li class="hd" role="presentation">Có phải bạn muốn gõ…</li>'}
+    html+=`<li role="option" id="sg${i}" data-i="${i}" aria-selected="${i===sugIdx}"><b>${esc(o.w)}</b><small>${o.kind==='fix'?'<span class="fix">Cách viết đúng</span>':[o.pos,o.def].filter(Boolean).map(esc).join(' · ')}</small></li>`;
+  });
+  sugEl.innerHTML=html;sugEl.hidden=false;qIn.setAttribute('aria-expanded','true');
+  if(sugIdx>=0){qIn.setAttribute('aria-activedescendant','sg'+sugIdx);$('#sg'+sugIdx)?.scrollIntoView({block:'nearest'})}else qIn.removeAttribute('aria-activedescendant');
+}
+function pickSugg(i){const o=sugList[i];if(!o)return;qIn.value=o.w;closeSugg();lookup(o.w)}
+qIn.addEventListener('input',()=>{
+  clearTimeout(sugT);const v=qIn.value;
+  if(v.trim().length<2){sugList=[];closeSugg();return}
+  sugT=setTimeout(async()=>{
+    if(sugAC)sugAC.abort();sugAC=new AbortController();
+    try{const r=await suggest(v,sugAC.signal);if(qIn.value!==v||document.activeElement!==qIn)return;sugList=r;sugIdx=-1;drawSugg()}catch(e){}
+  },220);
+});
+qIn.addEventListener('keydown',e=>{
+  if(sugEl.hidden)return;
+  if(e.key==='ArrowDown'){e.preventDefault();sugIdx=(sugIdx+1)%sugList.length;drawSugg()}
+  else if(e.key==='ArrowUp'){e.preventDefault();sugIdx=(sugIdx-1+sugList.length)%sugList.length;drawSugg()}
+  else if(e.key==='Enter'&&sugIdx>=0){e.preventDefault();pickSugg(sugIdx)}
+  else if(e.key==='Escape'){closeSugg()}
+});
+sugEl.addEventListener('mousedown',e=>{const li=e.target.closest('li[data-i]');if(li){e.preventDefault();pickSugg(+li.dataset.i)}});
+qIn.addEventListener('blur',()=>setTimeout(closeSugg,120));
+async function didYouMean(word){
+  try{
+    const r=(await suggest(word,undefined,true)).filter(o=>o.w.toLowerCase()!==word.toLowerCase()).slice(0,5);
+    const box=$('#didyou');if(!box||!r.length)return;
+    box.innerHTML='<span class="muted">Có phải bạn muốn tìm:</span>'+r.map(o=>`<button type="button" data-w="${esc(o.w)}">${esc(o.w)}</button>`).join('');
+    box.onclick=e=>{const b=e.target.closest('button[data-w]');if(b){qIn.value=b.dataset.w;lookup(b.dataset.w)}};
+  }catch(e){}
+}
 
 /* ---------- flashcards ---------- */
 let fq=[],fi=0,fDone=0,fTotal=0,flipped=false;
